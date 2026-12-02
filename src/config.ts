@@ -12,7 +12,6 @@ export const CONFIG = {
   PAYMENT_LINK: "https://felixjude.gumroad.com/l/xpmzi",
   AI_MODELS: [
     "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-    "@cf/qwen/qwen2.5-72b-instruct",
-    "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b"
+    "@cf/qwen/qwen2.5-72b-instruct"
   ]
 };
