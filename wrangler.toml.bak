@@ -1,0 +1,13 @@
+name = "prompt-polisher"
+account_id = "567c8069ab6e426c56aa2fc385293569"
+main = "dist/index.js"
+compatibility_date = "2026-11-14"
+
+[[kv_namespaces]]
+binding = "PROMPT_KEYS"
+id = "4a861143c7cb4e8788cfca05579de502"
+
+[ai]
+binding = "AI"
+
+assets = { binding = "ASSETS" }

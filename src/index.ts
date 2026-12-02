@@ -4,7 +4,6 @@ import { RateLimiter, checkFreeTrialEligibility, recordFreeUsage } from './auth/
 import { getClientIP, validateUserAgent, getCompositeFingerprint } from './auth/fingerprint';
 import { polishPrompt } from './polish/polisher';
 import { validatePrompt } from './polish/sanitizer';
-import { HTML_FRONTEND } from './handlers/frontend';
 import { Env, PolishRequest } from './types';
 
 const rateLimiter = new RateLimiter();
@@ -14,7 +13,7 @@ const SECURITY_HEADERS: Record<string, string> = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "strict-origin-when-cross-origin",
   "Permissions-Policy": "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()",
-  "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self';"
+  "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self';"
 };
 const JSON_HEADERS = { ...SECURITY_HEADERS, 'Content-Type': 'application/json' };
 
@@ -24,6 +23,7 @@ export default {
     const path = url.pathname;
     const clientIP = getClientIP(request);
 
+    // API Routes (handled by Worker)
     if (request.method === 'POST' && path.startsWith('/api')) {
       const rl = await rateLimiter.check(env, clientIP, CONFIG.MAX_REQUESTS_PER_IP, CONFIG.RATE_LIMIT_WINDOW);
       if (!rl.allowed) return new Response(JSON.stringify({ error: rl.error }), { status: 429, headers: JSON_HEADERS });
@@ -33,7 +33,20 @@ export default {
       return new Response(JSON.stringify({ error: 'Not found' }), { status: 404, headers: JSON_HEADERS });
     }
 
-    if (request.method === 'GET') return new Response(HTML_FRONTEND, { headers: { ...SECURITY_HEADERS, 'Content-Type': 'text/html;charset=UTF-8' } });
+    // Static Assets (served by Cloudflare Edge via ASSETS binding)
+    if (request.method === 'GET') {
+      const assetResponse = await env.ASSETS.fetch(request);
+      const headers = new Headers(assetResponse.headers);
+      for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
+        headers.set(k, v);
+      }
+      return new Response(assetResponse.body, {
+        status: assetResponse.status,
+        statusText: assetResponse.statusText,
+        headers: headers
+      });
+    }
+
     return new Response('Method not allowed', { status: 405 });
   }
 };
@@ -55,14 +68,13 @@ async function handlePolish(request: Request, env: Env): Promise<Response> {
     if (licenseKey) {
       const kvKey = 'key:' + licenseKey;
       let keyData: { usageCount: number; maxLimit: number; email?: string } | null = null;
-      
+
       if (env.PROMPT_KEYS) {
         const raw = await env.PROMPT_KEYS.get(kvKey);
         if (raw) { try { keyData = JSON.parse(raw); } catch { keyData = null; } }
       }
-      
+
       if (!keyData) {
-        // MASTER KEY BYPASS: If the key matches the secret, grant unlimited access
         const masterKey = env.LICENSE_KEY;
         if (masterKey && licenseKey === masterKey) {
           keyData = { usageCount: 0, maxLimit: 999999, email: 'master@prompt-polisher.com' };
@@ -70,7 +82,6 @@ async function handlePolish(request: Request, env: Env): Promise<Response> {
             await env.PROMPT_KEYS.put(kvKey, JSON.stringify(keyData), { expirationTtl: CONFIG.PRO_TTL_SECONDS });
           }
         } else {
-          // Try Gumroad verification
           const g = await verifyGumroadLicense(licenseKey);
           if (g.status === 'valid') {
             keyData = { usageCount: 0, maxLimit: CONFIG.PRO_PROMPTS, email: g.email };
@@ -80,12 +91,11 @@ async function handlePolish(request: Request, env: Env): Promise<Response> {
           } else if (g.status === 'invalid') {
             return new Response(JSON.stringify({ error: 'Invalid or expired license key.' }), { status: 401, headers: JSON_HEADERS });
           } else {
-            // Gumroad unreachable - return clearer error
             return new Response(JSON.stringify({ error: 'Payment provider temporarily unreachable. Please try again in a few minutes, or contact support if the issue persists.' }), { status: 503, headers: JSON_HEADERS });
           }
         }
       }
-      
+
       if (keyData) {
         if (keyData.usageCount >= keyData.maxLimit) {
           return new Response(JSON.stringify({ error: 'Your prompt allowance is exhausted. Please renew your subscription.' }), { status: 402, headers: JSON_HEADERS });

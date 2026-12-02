@@ -9,3 +9,8 @@ id = "4a861143c7cb4e8788cfca05579de502"
 
 [ai]
 binding = "AI"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = true

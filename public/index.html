@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Prompt Polisher | AI Upgrader</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<div class="card">
+  <div class="head">
+    <div><h1>Prompt Polisher &#128142;</h1><div class="sub">Turn rough ideas into production-grade AI prompts, with a built-in rationale.</div></div>
+    <span id="trialBadge" class="badge">Free trial active</span>
+  </div>
+
+  <input type="text" id="website" name="website" style="position:absolute;left:-9999px;opacity:0" tabindex="-1" autocomplete="off">
+
+  <label for="roughPrompt">Rough prompt</label>
+  <textarea id="roughPrompt" maxlength="3000" placeholder="e.g. help me write a cold email to a SaaS founder about my analytics tool"></textarea>
+  <div class="row">
+    <button id="seedBtn" class="btn ghost">Try an example &#10024;</button>
+    <button id="howBtn" class="btn ghost">How it works &#9432;</button>
+  </div>
+
+  <details id="howBox" class="hidden">
+    <summary>What is a &ldquo;meta-prompt&rdquo; and why does this help?</summary>
+    <p>Prompt Polisher does <b>not</b> answer your question. It writes a precise, structured prompt that <i>another</i> AI (ChatGPT, Claude, etc.) will execute. Each result ships with the anatomy: <b>Role &rarr; Objective &rarr; Context &rarr; Workflow &rarr; Output contract &rarr; Verification</b>, plus a &ldquo;why this works&rdquo; breakdown so you learn the craft while you use it.</p>
+    <ul><li>Be specific about the deliverable and audience.</li><li>State constraints and the exact output format.</li><li>Ask for a self-check to reduce hallucination.</li></ul>
+  </details>
+
+  <button id="polishBtn" class="btn"><span id="btnText">Polish Prompt &#10024;</span><span id="spinner" class="spin hidden"></span></button>
+
+  <div id="resultWrap" class="hidden">
+    <div id="metaBar" class="meta"></div>
+
+    <div id="polishedSec" class="sec ok">
+      <div class="row" style="margin-top:0"><h3 style="margin:0">Polished Masterpiece</h3><button id="copyBtn" class="btn ghost">Copy</button></div>
+      <textarea id="polishedOutput" class="out" readonly></textarea>
+    </div>
+
+    <div id="clarifySec" class="sec warn hidden">
+      <h3>Clarifying questions</h3>
+      <ul id="clarifyList"></ul>
+      <label for="answers">Your answers (optional &mdash; improves the result)</label>
+      <textarea id="answers" placeholder="Answer any of the questions above, then click Refine."></textarea>
+      <button id="refineBtn" class="btn"><span id="refineText">Refine prompt &#128260;</span><span id="refineSpin" class="spin hidden"></span></button>
+    </div>
+
+    <div id="unsafeSec" class="sec bad hidden"><h3>Can&rsquo;t polish this</h3><p id="unsafeMsg" style="color:var(--mut);font-size:13px"></p></div>
+
+    <div id="whySec" class="sec"><h3>Why this works</h3><ul id="whyList"></ul></div>
+    <div id="assumpSec" class="sec"><h3>Assumptions</h3><ul id="assumpList"></ul></div>
+    <div id="upgradeSec" class="sec"><h3>Optional upgrades</h3><ul id="upgradeList"></ul></div>
+    <div id="safetySec" class="sec warn"><h3>Safety notes</h3><ul id="safetyList"></ul></div>
+  </div>
+
+  <div class="foot">
+    <button id="keyBtn">&#128273; Have a license key?</button>
+    <a href="https://felixjude.gumroad.com/l/xpmzi" target="_blank" rel="noopener noreferrer">Get 3 months access ($3.50) &#8599;</a>
+  </div>
+  <div id="keyBox" class="hidden"><input type="password" id="licenseKey" placeholder="Enter license key..."></div>
+</div>
+
+<div id="paywallModal" class="modal hidden">
+  <div class="box"><div class="gem">&#128142;</div><h2>Access limit reached</h2><p id="paywallMsg">Unlock 3 months (up to 600 prompts) for $3.50.</p>
+  <a class="btn" style="text-decoration:none" href="https://felixjude.gumroad.com/l/xpmzi" target="_blank" rel="noopener noreferrer">Unlock 3 Months ($3.50)</a>
+  <div class="row" style="justify-content:center"><button id="closePaywallBtn" class="btn ghost">I have a key</button></div></div>
+</div>
+<div id="toast" class="toast"></div>
+
+<script src="/app.js"></script>
+</body>
+</html>

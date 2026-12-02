@@ -1,6 +1,7 @@
 export interface Env {
   PROMPT_KEYS: KVNamespace;
   AI: any;
+  ASSETS: Fetcher;
   LICENSE_KEY?: string; // Cloudflare Secret injected at runtime
 }
 export interface PolishRequest {
