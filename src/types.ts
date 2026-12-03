@@ -5,14 +5,13 @@ export interface Env {
   LICENSE_KEY?: string;
   TURNSTILE_SECRET_KEY?: string;
   DB: D1Database;
-  DB: D1Database; // Add this
 }
 export interface PolishRequest {
   prompt: string;
   licenseKey?: string;
-  deviceHash?: string; // Kept for backward compatibility, but unused for free tier
+  deviceHash?: string;
   context?: string;
-  turnstileToken?: string; // Add this
+  turnstileToken?: string;
 }
 export type PolishStatus = 'polished' | 'needs_clarification' | 'unsafe_or_unsupported';
 export interface PolishStructured {
