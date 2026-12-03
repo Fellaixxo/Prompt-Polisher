@@ -4,6 +4,7 @@ export interface Env {
   ASSETS: Fetcher;
   LICENSE_KEY?: string;
   TURNSTILE_SECRET_KEY?: string;
+  DB: D1Database;
   DB: D1Database; // Add this
 }
 export interface PolishRequest {
