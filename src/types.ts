@@ -3,7 +3,8 @@ export interface Env {
   AI: any;
   ASSETS: Fetcher;
   LICENSE_KEY?: string;
-  TURNSTILE_SECRET_KEY?: string; // Add this
+  TURNSTILE_SECRET_KEY?: string;
+  DB: D1Database; // Add this
 }
 export interface PolishRequest {
   prompt: string;

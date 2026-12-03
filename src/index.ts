@@ -8,7 +8,6 @@ import { Env, PolishRequest } from './types';
 
 const rateLimiter = new RateLimiter();
 
-// UPDATED CSP: Added https://challenges.cloudflare.com for Turnstile
 const SECURITY_HEADERS: Record<string, string> = {
   "X-Frame-Options": "DENY",
   "X-Content-Type-Options": "nosniff",
@@ -18,7 +17,6 @@ const SECURITY_HEADERS: Record<string, string> = {
 };
 const JSON_HEADERS = { ...SECURITY_HEADERS, 'Content-Type': 'application/json' };
 
-// Turnstile Verification Helper
 async function verifyTurnstile(token: string, ip: string, secret: string): Promise<boolean> {
   if (!secret || !token) return false;
   try {
@@ -80,40 +78,43 @@ async function handlePolish(request: Request, env: Env, clientIP: string): Promi
 
     // 1. Check License Key (Pro users skip Turnstile and IP limits)
     if (licenseKey) {
-      const kvKey = 'key:' + licenseKey;
-      let keyData: { usageCount: number; maxLimit: number; email?: string } | null = null;
-
-      if (env.PROMPT_KEYS) {
-        const raw = await env.PROMPT_KEYS.get(kvKey);
-        if (raw) { try { keyData = JSON.parse(raw); } catch { keyData = null; } }
-      }
-
-      if (!keyData) {
-        const masterKey = env.LICENSE_KEY;
-        if (masterKey && licenseKey === masterKey) {
-          keyData = { usageCount: 0, maxLimit: 999999, email: 'master@prompt-polisher.com' };
-          if (env.PROMPT_KEYS) await env.PROMPT_KEYS.put(kvKey, JSON.stringify(keyData), { expirationTtl: CONFIG.PRO_TTL_SECONDS });
+      const masterKey = env.LICENSE_KEY;
+      if (masterKey && licenseKey === masterKey) {
+        isPro = true;
+        remainingPrompts = 999999;
+      } else {
+        // Check D1 for existing license
+        const existing: any = await env.DB.prepare("SELECT * FROM licenses WHERE key = ?").bind(licenseKey).first();
+        
+        if (existing) {
+          // Check expiry
+          if (existing.expires_at && new Date(existing.expires_at) < new Date()) {
+            return new Response(JSON.stringify({ error: 'License has expired.' }), { status: 401, headers: JSON_HEADERS });
+          }
+          // Check usage
+          if (existing.current_uses >= existing.max_uses) {
+            return new Response(JSON.stringify({ error: 'Your prompt allowance is exhausted.' }), { status: 402, headers: JSON_HEADERS });
+          }
+          // Increment usage
+          await env.DB.prepare("UPDATE licenses SET current_uses = current_uses + 1 WHERE key = ?").bind(licenseKey).run();
+          isPro = true;
+          remainingPrompts = existing.max_uses - (existing.current_uses + 1);
         } else {
+          // Verify with Gumroad and insert into D1
           const g = await verifyGumroadLicense(licenseKey);
           if (g.status === 'valid') {
-            keyData = { usageCount: 0, maxLimit: CONFIG.PRO_PROMPTS, email: g.email };
-            if (env.PROMPT_KEYS) await env.PROMPT_KEYS.put(kvKey, JSON.stringify(keyData), { expirationTtl: CONFIG.PRO_TTL_SECONDS });
+            const expiresAt = new Date(Date.now() + CONFIG.PRO_TTL_SECONDS * 1000).toISOString();
+            await env.DB.prepare(
+              "INSERT INTO licenses (key, email, max_uses, current_uses, expires_at) VALUES (?, ?, ?, ?, ?)"
+            ).bind(licenseKey, g.email, CONFIG.PRO_PROMPTS, 1, expiresAt).run();
+            isPro = true;
+            remainingPrompts = CONFIG.PRO_PROMPTS - 1;
           } else if (g.status === 'invalid') {
             return new Response(JSON.stringify({ error: 'Invalid or expired license key.' }), { status: 401, headers: JSON_HEADERS });
           } else {
             return new Response(JSON.stringify({ error: 'Payment provider temporarily unreachable.' }), { status: 503, headers: JSON_HEADERS });
           }
         }
-      }
-
-      if (keyData) {
-        if (keyData.usageCount >= keyData.maxLimit) {
-          return new Response(JSON.stringify({ error: 'Your prompt allowance is exhausted.' }), { status: 402, headers: JSON_HEADERS });
-        }
-        keyData.usageCount += 1;
-        remainingPrompts = keyData.maxLimit === 999999 ? 999999 : keyData.maxLimit - keyData.usageCount;
-        if (env.PROMPT_KEYS) await env.PROMPT_KEYS.put(kvKey, JSON.stringify(keyData), { expirationTtl: CONFIG.PRO_TTL_SECONDS });
-        isPro = true;
       }
     }
 
