@@ -16,20 +16,17 @@ export class RateLimiter {
   }
 }
 
-export async function checkFreeTrialEligibility(env: Env, compositeHash: string, deviceHash: string, ip: string): Promise<{ allowed: boolean; reason?: string }> {
+// Simplified: IP-only tracking for free tier
+export async function checkFreeTrialEligibility(env: Env, ip: string): Promise<{ allowed: boolean; reason?: string }> {
   if (!env.PROMPT_KEYS) return { allowed: false, reason: "Service unavailable for free tier." };
   const ipCount = parseInt(await env.PROMPT_KEYS.get(`trial_ip:${ip}`) || "0", 10);
-  if (ipCount >= CONFIG.IP_TRIAL_LIMIT) return { allowed: false, reason: "Free trial limit reached for this network." };
-  const deviceCount = parseInt(await env.PROMPT_KEYS.get(`trial_dev:${deviceHash}`) || "0", 10);
-  if (deviceCount >= CONFIG.FREE_PROMPTS) return { allowed: false, reason: "Free trial limit reached for this device." };
-  const comboCount = parseInt(await env.PROMPT_KEYS.get(`trial_combo:${compositeHash}`) || "0", 10);
-  if (comboCount >= CONFIG.FREE_PROMPTS) return { allowed: false, reason: "Free trial limit reached." };
+  if (ipCount >= CONFIG.FREE_PROMPTS) return { allowed: false, reason: "Free trial limit reached for this network." };
   return { allowed: true };
 }
 
-export async function recordFreeUsage(env: Env, compositeHash: string, deviceHash: string, ip: string): Promise<void> {
+export async function recordFreeUsage(env: Env, ip: string): Promise<void> {
   if (!env.PROMPT_KEYS) return;
-  await env.PROMPT_KEYS.put(`trial_ip:${ip}`, (parseInt(await env.PROMPT_KEYS.get(`trial_ip:${ip}`) || "0", 10) + 1).toString(), { expirationTtl: CONFIG.TRIAL_TTL_SECONDS });
-  await env.PROMPT_KEYS.put(`trial_dev:${deviceHash}`, (parseInt(await env.PROMPT_KEYS.get(`trial_dev:${deviceHash}`) || "0", 10) + 1).toString(), { expirationTtl: CONFIG.TRIAL_TTL_SECONDS });
-  await env.PROMPT_KEYS.put(`trial_combo:${compositeHash}`, (parseInt(await env.PROMPT_KEYS.get(`trial_combo:${compositeHash}`) || "0", 10) + 1).toString(), { expirationTtl: CONFIG.TRIAL_TTL_SECONDS });
+  const ipKey = `trial_ip:${ip}`;
+  const current = parseInt(await env.PROMPT_KEYS.get(ipKey) || "0", 10);
+  await env.PROMPT_KEYS.put(ipKey, (current + 1).toString(), { expirationTtl: CONFIG.TRIAL_TTL_SECONDS });
 }

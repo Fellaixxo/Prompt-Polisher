@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Prompt Polisher | AI Upgrader</title>
 <link rel="stylesheet" href="/styles.css">
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" defer></script>
 </head>
 <body>
 <div class="card">
@@ -13,7 +14,7 @@
     <span id="trialBadge" class="badge">Free trial active</span>
   </div>
 
-  <input type="text" id="website" name="website" style="position:absolute;left:-9999px;opacity:0" tabindex="-1" autocomplete="off">
+  <input type="text" id="website" name="website" class="honeypot" style="position:absolute;left:-9999px;opacity:0" tabindex="-1" autocomplete="off">
 
   <label for="roughPrompt">Rough prompt</label>
   <textarea id="roughPrompt" maxlength="3000" placeholder="e.g. help me write a cold email to a SaaS founder about my analytics tool"></textarea>
@@ -28,6 +29,7 @@
     <ul><li>Be specific about the deliverable and audience.</li><li>State constraints and the exact output format.</li><li>Ask for a self-check to reduce hallucination.</li></ul>
   </details>
 
+  <div id="turnstile-container" class="cf-turnstile" data-sitekey="0x4AAAAAAGd4x1-aJbDJ8rzC" data-callback="onTurnstileSuccess" data-appearance="invisible" style="margin-bottom: 10px;"></div>
   <button id="polishBtn" class="btn"><span id="btnText">Polish Prompt &#10024;</span><span id="spinner" class="spin hidden"></span></button>
 
   <div id="resultWrap" class="hidden">

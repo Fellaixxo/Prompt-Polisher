@@ -1,21 +1,39 @@
 import { CONFIG } from './config';
 import { verifyGumroadLicense } from './auth/gumroad';
 import { RateLimiter, checkFreeTrialEligibility, recordFreeUsage } from './auth/rateLimiter';
-import { getClientIP, validateUserAgent, getCompositeFingerprint } from './auth/fingerprint';
+import { getClientIP, validateUserAgent } from './auth/fingerprint';
 import { polishPrompt } from './polish/polisher';
 import { validatePrompt } from './polish/sanitizer';
 import { Env, PolishRequest } from './types';
 
 const rateLimiter = new RateLimiter();
 
+// UPDATED CSP: Added https://challenges.cloudflare.com for Turnstile
 const SECURITY_HEADERS: Record<string, string> = {
   "X-Frame-Options": "DENY",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "strict-origin-when-cross-origin",
   "Permissions-Policy": "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()",
-  "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self';"
+  "Content-Security-Policy": "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self'; img-src 'self' data:; connect-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; worker-src blob: https://challenges.cloudflare.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self';"
 };
 const JSON_HEADERS = { ...SECURITY_HEADERS, 'Content-Type': 'application/json' };
+
+// Turnstile Verification Helper
+async function verifyTurnstile(token: string, ip: string, secret: string): Promise<boolean> {
+  if (!secret || !token) return false;
+  try {
+    const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ secret, response: token, remoteip: ip })
+    });
+    const data: any = await res.json();
+    return data.success === true;
+  } catch (e) {
+    console.error('Turnstile verification error:', e);
+    return false;
+  }
+}
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -23,17 +41,15 @@ export default {
     const path = url.pathname;
     const clientIP = getClientIP(request);
 
-    // API Routes (handled by Worker)
     if (request.method === 'POST' && path.startsWith('/api')) {
       const rl = await rateLimiter.check(env, clientIP, CONFIG.MAX_REQUESTS_PER_IP, CONFIG.RATE_LIMIT_WINDOW);
       if (!rl.allowed) return new Response(JSON.stringify({ error: rl.error }), { status: 429, headers: JSON_HEADERS });
       const ua = validateUserAgent(request);
       if (!ua.valid) return new Response(JSON.stringify({ error: ua.reason }), { status: 403, headers: JSON_HEADERS });
-      if (path === '/api/v1/polish') return handlePolish(request, env);
+      if (path === '/api/v1/polish') return handlePolish(request, env, clientIP);
       return new Response(JSON.stringify({ error: 'Not found' }), { status: 404, headers: JSON_HEADERS });
     }
 
-    // Static Assets (served by Cloudflare Edge via ASSETS binding)
     if (request.method === 'GET') {
       const assetResponse = await env.ASSETS.fetch(request);
       const headers = new Headers(assetResponse.headers);
@@ -51,20 +67,18 @@ export default {
   }
 };
 
-async function handlePolish(request: Request, env: Env): Promise<Response> {
+async function handlePolish(request: Request, env: Env, clientIP: string): Promise<Response> {
   try {
     const body: PolishRequest = await request.json();
-    const { prompt, licenseKey, deviceHash = 'unknown', context = '' } = body;
+    const { prompt, licenseKey, context = '', turnstileToken } = body;
 
     const validation = validatePrompt(prompt);
     if (!validation.valid) return new Response(JSON.stringify({ error: validation.error }), { status: 400, headers: JSON_HEADERS });
 
-    const compositeHash = await getCompositeFingerprint(request, deviceHash);
-    const clientIP = getClientIP(request);
-
     let isPro = false;
     let remainingPrompts = CONFIG.FREE_PROMPTS;
 
+    // 1. Check License Key (Pro users skip Turnstile and IP limits)
     if (licenseKey) {
       const kvKey = 'key:' + licenseKey;
       let keyData: { usageCount: number; maxLimit: number; email?: string } | null = null;
@@ -78,45 +92,50 @@ async function handlePolish(request: Request, env: Env): Promise<Response> {
         const masterKey = env.LICENSE_KEY;
         if (masterKey && licenseKey === masterKey) {
           keyData = { usageCount: 0, maxLimit: 999999, email: 'master@prompt-polisher.com' };
-          if (env.PROMPT_KEYS) {
-            await env.PROMPT_KEYS.put(kvKey, JSON.stringify(keyData), { expirationTtl: CONFIG.PRO_TTL_SECONDS });
-          }
+          if (env.PROMPT_KEYS) await env.PROMPT_KEYS.put(kvKey, JSON.stringify(keyData), { expirationTtl: CONFIG.PRO_TTL_SECONDS });
         } else {
           const g = await verifyGumroadLicense(licenseKey);
           if (g.status === 'valid') {
             keyData = { usageCount: 0, maxLimit: CONFIG.PRO_PROMPTS, email: g.email };
-            if (env.PROMPT_KEYS) {
-              await env.PROMPT_KEYS.put(kvKey, JSON.stringify(keyData), { expirationTtl: CONFIG.PRO_TTL_SECONDS });
-            }
+            if (env.PROMPT_KEYS) await env.PROMPT_KEYS.put(kvKey, JSON.stringify(keyData), { expirationTtl: CONFIG.PRO_TTL_SECONDS });
           } else if (g.status === 'invalid') {
             return new Response(JSON.stringify({ error: 'Invalid or expired license key.' }), { status: 401, headers: JSON_HEADERS });
           } else {
-            return new Response(JSON.stringify({ error: 'Payment provider temporarily unreachable. Please try again in a few minutes, or contact support if the issue persists.' }), { status: 503, headers: JSON_HEADERS });
+            return new Response(JSON.stringify({ error: 'Payment provider temporarily unreachable.' }), { status: 503, headers: JSON_HEADERS });
           }
         }
       }
 
       if (keyData) {
         if (keyData.usageCount >= keyData.maxLimit) {
-          return new Response(JSON.stringify({ error: 'Your prompt allowance is exhausted. Please renew your subscription.' }), { status: 402, headers: JSON_HEADERS });
+          return new Response(JSON.stringify({ error: 'Your prompt allowance is exhausted.' }), { status: 402, headers: JSON_HEADERS });
         }
         keyData.usageCount += 1;
         remainingPrompts = keyData.maxLimit === 999999 ? 999999 : keyData.maxLimit - keyData.usageCount;
-        if (env.PROMPT_KEYS) {
-          await env.PROMPT_KEYS.put(kvKey, JSON.stringify(keyData), { expirationTtl: CONFIG.PRO_TTL_SECONDS });
-        }
+        if (env.PROMPT_KEYS) await env.PROMPT_KEYS.put(kvKey, JSON.stringify(keyData), { expirationTtl: CONFIG.PRO_TTL_SECONDS });
         isPro = true;
       }
     }
 
+    // 2. Free Tier: Verify Turnstile + IP Rate Limit
     if (!isPro) {
-      const trial = await checkFreeTrialEligibility(env, compositeHash, deviceHash, clientIP);
+      if (!turnstileToken) {
+        return new Response(JSON.stringify({ error: 'Human verification required.' }), { status: 403, headers: JSON_HEADERS });
+      }
+      
+      const verified = await verifyTurnstile(turnstileToken, clientIP, env.TURNSTILE_SECRET_KEY || '');
+      if (!verified) {
+        return new Response(JSON.stringify({ error: 'Human verification failed. Please try again.' }), { status: 403, headers: JSON_HEADERS });
+      }
+
+      const trial = await checkFreeTrialEligibility(env, clientIP);
       if (!trial.allowed) return new Response(JSON.stringify({ error: trial.reason }), { status: 402, headers: JSON_HEADERS });
-      await recordFreeUsage(env, compositeHash, deviceHash, clientIP);
-      const used = parseInt((await env.PROMPT_KEYS?.get('trial_combo:' + compositeHash)) || '0', 10);
+      await recordFreeUsage(env, clientIP);
+      const used = parseInt((await env.PROMPT_KEYS?.get('trial_ip:' + clientIP)) || '0', 10);
       remainingPrompts = Math.max(0, CONFIG.FREE_PROMPTS - used);
     }
 
+    // 3. Polish
     const result = await polishPrompt(prompt, { isPro }, env, context);
     if (!result.success || !result.result) {
       return new Response(JSON.stringify({ error: result.error || 'Polish failed.' }), { status: 500, headers: JSON_HEADERS });

@@ -2,13 +2,15 @@ export interface Env {
   PROMPT_KEYS: KVNamespace;
   AI: any;
   ASSETS: Fetcher;
-  LICENSE_KEY?: string; // Cloudflare Secret injected at runtime
+  LICENSE_KEY?: string;
+  TURNSTILE_SECRET_KEY?: string; // Add this
 }
 export interface PolishRequest {
   prompt: string;
   licenseKey?: string;
-  deviceHash?: string;
+  deviceHash?: string; // Kept for backward compatibility, but unused for free tier
   context?: string;
+  turnstileToken?: string; // Add this
 }
 export type PolishStatus = 'polished' | 'needs_clarification' | 'unsafe_or_unsupported';
 export interface PolishStructured {
