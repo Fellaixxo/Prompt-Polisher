@@ -15,21 +15,18 @@ const SECURITY_HEADERS: Record<string, string> = {
   "Content-Security-Policy": "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self'; img-src 'self' data:; connect-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; worker-src blob: https://challenges.cloudflare.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self';"
 };
 const JSON_HEADERS = { ...SECURITY_HEADERS, 'Content-Type': 'application/json' };
+const WEBHOOK_PATH = '/api/v1/webhook/gumroad';
 
 async function verifyTurnstile(token: string, ip: string, secret: string): Promise<boolean> {
   if (!secret || !token) return false;
   try {
     const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ secret, response: token, remoteip: ip })
     });
     const data: any = await res.json();
     return data.success === true;
-  } catch (e) {
-    console.error('Turnstile verification error:', e);
-    return false;
-  }
+  } catch (e) { console.error('Turnstile error:', e); return false; }
 }
 
 export default {
@@ -38,12 +35,19 @@ export default {
     const path = url.pathname;
     const clientIP = getClientIP(request);
 
-    // 1. Webhook Route (No rate limit, no Turnstile, secret-protected)
-    if (request.method === 'POST' && path === '/api/v1/webhook/gumroad') {
+    // GET/HEAD probe — lets Gumroad validate the URL
+    if ((request.method === 'GET' || request.method === 'HEAD') && path === WEBHOOK_PATH) {
+      return new Response('Prompt Polisher webhook endpoint active', {
+        status: 200, headers: { 'Content-Type': 'text/plain', ...SECURITY_HEADERS }
+      });
+    }
+
+    // POST webhook
+    if (request.method === 'POST' && path === WEBHOOK_PATH) {
       return handleGumroadWebhook(request, env, url.searchParams.get('secret'));
     }
 
-    // 2. API Routes (Rate limited, Turnstile protected)
+    // API routes
     if (request.method === 'POST' && path.startsWith('/api')) {
       const rl = await rateLimiter.check(env, clientIP, CONFIG.MAX_REQUESTS_PER_IP, CONFIG.RATE_LIMIT_WINDOW);
       if (!rl.allowed) return new Response(JSON.stringify({ error: rl.error }), { status: 429, headers: JSON_HEADERS });
@@ -53,18 +57,12 @@ export default {
       return new Response(JSON.stringify({ error: 'Not found' }), { status: 404, headers: JSON_HEADERS });
     }
 
-    // 3. Static Assets
+    // Static assets
     if (request.method === 'GET') {
       const assetResponse = await env.ASSETS.fetch(request);
       const headers = new Headers(assetResponse.headers);
-      for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
-        headers.set(k, v);
-      }
-      return new Response(assetResponse.body, {
-        status: assetResponse.status,
-        statusText: assetResponse.statusText,
-        headers: headers
-      });
+      for (const [k, v] of Object.entries(SECURITY_HEADERS)) headers.set(k, v);
+      return new Response(assetResponse.body, { status: assetResponse.status, statusText: assetResponse.statusText, headers });
     }
 
     return new Response('Method not allowed', { status: 405 });
@@ -72,57 +70,47 @@ export default {
 };
 
 async function handleGumroadWebhook(request: Request, env: Env, secret: string | null): Promise<Response> {
-  // 1. Verify Secret
-  if (!secret || secret !== env.WEBHOOK_SECRET) {
-    return new Response('Unauthorized', { status: 401 });
-  }
-
+  if (!secret || secret !== env.WEBHOOK_SECRET) return new Response('Unauthorized', { status: 401 });
   try {
     const body: any = await request.json();
-    const eventName = body.event_name;
-    const data = body.data;
+    const eventName = String(body.event_name || '').toLowerCase();
+    const data = body.data || {};
 
-    if (!data || !data.license_key) {
-      return new Response('Missing license_key', { status: 400 });
+    // PRODUCT FILTER — ignore FrameTactics / foreign products
+    const permalink = data.product_permalink || data.product?.permalink || body.product_permalink;
+    if (permalink && permalink !== CONFIG.GUMROAD_PERMALINK) {
+      console.log(`Webhook: ignoring foreign product ${permalink}`);
+      return new Response('Foreign product, ignored', { status: 200 });
     }
 
+    if (!data.license_key) return new Response('Missing license_key', { status: 400 });
     const key = data.license_key;
     const email = data.email || 'unknown@gumroad.com';
     const isTest = data.test === true;
+    const isSale = eventName === 'sale' || eventName === 'sales';
+    const isRevoke = ['refund','refunds','dispute','disputes','dispute_won','dispute_lost','chargeback','chargedback'].includes(eventName);
 
-    if (eventName === 'sale') {
-      if (isTest) {
-        console.log('Ignoring test sale webhook');
-        return new Response('Test event ignored', { status: 200 });
-      }
+    if (isSale) {
+      if (isTest) return new Response('Test event ignored', { status: 200 });
       const expiresAt = new Date(Date.now() + CONFIG.PRO_TTL_SECONDS * 1000).toISOString();
-      // INSERT OR IGNORE prevents duplicates if Gumroad retries the webhook
-      await env.DB.prepare(
-        "INSERT OR IGNORE INTO licenses (key, email, max_uses, current_uses, expires_at) VALUES (?, ?, ?, 0, ?)"
-      ).bind(key, email, CONFIG.PRO_PROMPTS, expiresAt).run();
-      console.log(`Webhook: Registered license ${key} for ${email}`);
+      await env.DB.prepare("INSERT OR IGNORE INTO licenses (key, email, max_uses, current_uses, expires_at) VALUES (?, ?, ?, 0, ?)")
+        .bind(key, email, CONFIG.PRO_PROMPTS, expiresAt).run();
+      console.log(`Webhook: registered ${key} for ${email}`);
       return new Response('OK', { status: 200 });
-    } 
-    
-    if (eventName === 'refund' || eventName === 'dispute_won' || eventName === 'chargedback') {
-      // Revoke the license by setting max_uses to 0
+    }
+    if (isRevoke) {
       await env.DB.prepare("UPDATE licenses SET max_uses = 0 WHERE key = ?").bind(key).run();
-      console.log(`Webhook: Revoked license ${key} due to ${eventName}`);
+      console.log(`Webhook: revoked ${key} (${eventName})`);
       return new Response('Revoked', { status: 200 });
     }
-
     return new Response('Event ignored', { status: 200 });
-  } catch (e: any) {
-    console.error('Webhook error:', e);
-    return new Response('Internal Server Error', { status: 500 });
-  }
+  } catch (e: any) { console.error('Webhook error:', e); return new Response('Internal Server Error', { status: 500 }); }
 }
 
 async function handlePolish(request: Request, env: Env, clientIP: string): Promise<Response> {
   try {
     const body: PolishRequest = await request.json();
     const { prompt, licenseKey, context = '', turnstileToken } = body;
-
     const validation = validatePrompt(prompt);
     if (!validation.valid) return new Response(JSON.stringify({ error: validation.error }), { status: 400, headers: JSON_HEADERS });
 
@@ -131,39 +119,26 @@ async function handlePolish(request: Request, env: Env, clientIP: string): Promi
 
     if (licenseKey) {
       const masterKey = env.LICENSE_KEY;
-      if (masterKey && licenseKey === masterKey) {
-        isPro = true;
-        remainingPrompts = 999999;
-      } else {
+      if (masterKey && licenseKey === masterKey) { isPro = true; remainingPrompts = 999999; }
+      else {
         const existing: any = await env.DB.prepare("SELECT * FROM licenses WHERE key = ?").bind(licenseKey).first();
-        
         if (existing) {
-          if (existing.expires_at && new Date(existing.expires_at) < new Date()) {
+          if (existing.expires_at && new Date(existing.expires_at) < new Date())
             return new Response(JSON.stringify({ error: 'License has expired.' }), { status: 401, headers: JSON_HEADERS });
-          }
-          if (existing.current_uses >= existing.max_uses) {
+          if (existing.current_uses >= existing.max_uses)
             return new Response(JSON.stringify({ error: 'Your prompt allowance is exhausted.' }), { status: 402, headers: JSON_HEADERS });
-          }
           await env.DB.prepare("UPDATE licenses SET current_uses = current_uses + 1 WHERE key = ?").bind(licenseKey).run();
-          isPro = true;
-          remainingPrompts = existing.max_uses - (existing.current_uses + 1);
+          isPro = true; remainingPrompts = existing.max_uses - (existing.current_uses + 1);
         } else {
-          // Fallback: If webhook failed or key is old, verify with Gumroad API
-          // (You can keep the verifyGumroadLicense import if you want this fallback, 
-          // but for now we rely on the webhook for instant activation).
-          return new Response(JSON.stringify({ error: 'License not found in database. Please contact support.' }), { status: 401, headers: JSON_HEADERS });
+          return new Response(JSON.stringify({ error: 'License not found. Please contact support.' }), { status: 401, headers: JSON_HEADERS });
         }
       }
     }
 
     if (!isPro) {
-      if (!turnstileToken) {
-        return new Response(JSON.stringify({ error: 'Human verification required.' }), { status: 403, headers: JSON_HEADERS });
-      }
+      if (!turnstileToken) return new Response(JSON.stringify({ error: 'Human verification required.' }), { status: 403, headers: JSON_HEADERS });
       const verified = await verifyTurnstile(turnstileToken, clientIP, env.TURNSTILE_SECRET_KEY || '');
-      if (!verified) {
-        return new Response(JSON.stringify({ error: 'Human verification failed. Please try again.' }), { status: 403, headers: JSON_HEADERS });
-      }
+      if (!verified) return new Response(JSON.stringify({ error: 'Human verification failed. Please try again.' }), { status: 403, headers: JSON_HEADERS });
       const trial = await checkFreeTrialEligibility(env, clientIP);
       if (!trial.allowed) return new Response(JSON.stringify({ error: trial.reason }), { status: 402, headers: JSON_HEADERS });
       await recordFreeUsage(env, clientIP);
@@ -172,14 +147,9 @@ async function handlePolish(request: Request, env: Env, clientIP: string): Promi
     }
 
     const result = await polishPrompt(prompt, { isPro }, env, context);
-    if (!result.success || !result.result) {
+    if (!result.success || !result.result)
       return new Response(JSON.stringify({ error: result.error || 'Polish failed.' }), { status: 500, headers: JSON_HEADERS });
-    }
 
-    return new Response(JSON.stringify({
-      success: true, ...result.result, remainingPrompts, metadata: result.metadata
-    }), { headers: JSON_HEADERS });
-  } catch (e: any) {
-    return new Response(JSON.stringify({ error: e.message }), { status: 500, headers: JSON_HEADERS });
-  }
+    return new Response(JSON.stringify({ success: true, ...result.result, remainingPrompts, metadata: result.metadata }), { headers: JSON_HEADERS });
+  } catch (e: any) { return new Response(JSON.stringify({ error: e.message }), { status: 500, headers: JSON_HEADERS }); }
 }
