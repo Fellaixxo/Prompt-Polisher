@@ -35,19 +35,16 @@ export default {
     const path = url.pathname;
     const clientIP = getClientIP(request);
 
-    // GET/HEAD probe — lets Gumroad validate the URL
     if ((request.method === 'GET' || request.method === 'HEAD') && path === WEBHOOK_PATH) {
       return new Response('Prompt Polisher webhook endpoint active', {
         status: 200, headers: { 'Content-Type': 'text/plain', ...SECURITY_HEADERS }
       });
     }
 
-    // POST webhook
     if (request.method === 'POST' && path === WEBHOOK_PATH) {
       return handleGumroadWebhook(request, env, url.searchParams.get('secret'));
     }
 
-    // API routes
     if (request.method === 'POST' && path.startsWith('/api')) {
       const rl = await rateLimiter.check(env, clientIP, CONFIG.MAX_REQUESTS_PER_IP, CONFIG.RATE_LIMIT_WINDOW);
       if (!rl.allowed) return new Response(JSON.stringify({ error: rl.error }), { status: 429, headers: JSON_HEADERS });
@@ -57,7 +54,6 @@ export default {
       return new Response(JSON.stringify({ error: 'Not found' }), { status: 404, headers: JSON_HEADERS });
     }
 
-    // Static assets
     if (request.method === 'GET') {
       const assetResponse = await env.ASSETS.fetch(request);
       const headers = new Headers(assetResponse.headers);
@@ -72,39 +68,49 @@ export default {
 async function handleGumroadWebhook(request: Request, env: Env, secret: string | null): Promise<Response> {
   if (!secret || secret !== env.WEBHOOK_SECRET) return new Response('Unauthorized', { status: 401 });
   try {
-    const body: any = await request.json();
-    const eventName = String(body.event_name || '').toLowerCase();
-    const data = body.data || {};
+    const raw = await request.text();
+    const ct = (request.headers.get('content-type') || '').toLowerCase();
+    let body: any = {};
+    if (ct.includes('application/json') || raw.trim().startsWith('{')) {
+      try { body = JSON.parse(raw); } catch { return new Response('Bad JSON', { status: 400 }); }
+    } else {
+      const params = new URLSearchParams(raw);
+      for (const [k, v] of params.entries()) body[k] = v;
+    }
 
-    // PRODUCT FILTER — ignore FrameTactics / foreign products
-    const permalink = data.product_permalink || data.product?.permalink || body.product_permalink;
+    const eventName = String(body.event_name || body.event || '').toLowerCase();
+    let data: any = body.data || {};
+    if (typeof data === 'string') { try { data = JSON.parse(data); } catch { data = {}; } }
+
+    const permalink = data.product_permalink || data.permalink || body.permalink || body.product_permalink;
     if (permalink && permalink !== CONFIG.GUMROAD_PERMALINK) {
-      console.log(`Webhook: ignoring foreign product ${permalink}`);
+      console.log('Webhook: ignoring foreign product ' + permalink);
       return new Response('Foreign product, ignored', { status: 200 });
     }
 
-    if (!data.license_key) return new Response('Missing license_key', { status: 400 });
-    const key = data.license_key;
-    const email = data.email || 'unknown@gumroad.com';
-    const isTest = data.test === true;
+    const isTest = body.test === 'true' || body.test === true || data.test === true || data.test === 'true';
+    if (isTest) { console.log('Webhook: test event ignored'); return new Response('Test event ignored', { status: 200 }); }
+
+    const key = data.license_key || body.license_key;
+    if (!key) { console.log('Webhook: missing license_key; data keys=' + Object.keys(data).join(',') + ' top keys=' + Object.keys(body).join(',')); return new Response('Missing license_key', { status: 400 }); }
+
+    const email = String(data.email || body.email || 'unknown@gumroad.com');
     const isSale = eventName === 'sale' || eventName === 'sales';
     const isRevoke = ['refund','refunds','dispute','disputes','dispute_won','dispute_lost','chargeback','chargedback'].includes(eventName);
 
     if (isSale) {
-      if (isTest) return new Response('Test event ignored', { status: 200 });
       const expiresAt = new Date(Date.now() + CONFIG.PRO_TTL_SECONDS * 1000).toISOString();
-      await env.DB.prepare("INSERT OR IGNORE INTO licenses (key, email, max_uses, current_uses, expires_at) VALUES (?, ?, ?, 0, ?)")
-        .bind(key, email, CONFIG.PRO_PROMPTS, expiresAt).run();
-      console.log(`Webhook: registered ${key} for ${email}`);
+      await env.DB.prepare('INSERT OR IGNORE INTO licenses (key, email, max_uses, current_uses, expires_at) VALUES (?, ?, ?, 0, ?)').bind(String(key), email, CONFIG.PRO_PROMPTS, expiresAt).run();
+      console.log('Webhook: registered ' + key);
       return new Response('OK', { status: 200 });
     }
     if (isRevoke) {
-      await env.DB.prepare("UPDATE licenses SET max_uses = 0 WHERE key = ?").bind(key).run();
-      console.log(`Webhook: revoked ${key} (${eventName})`);
+      await env.DB.prepare('UPDATE licenses SET max_uses = 0 WHERE key = ?').bind(String(key)).run();
+      console.log('Webhook: revoked ' + key);
       return new Response('Revoked', { status: 200 });
     }
     return new Response('Event ignored', { status: 200 });
-  } catch (e: any) { console.error('Webhook error:', e); return new Response('Internal Server Error', { status: 500 }); }
+  } catch (e: any) { console.error('Webhook error:', e && e.message ? e.message : e); return new Response('Internal Server Error', { status: 500 }); }
 }
 
 async function handlePolish(request: Request, env: Env, clientIP: string): Promise<Response> {
