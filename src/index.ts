@@ -65,49 +65,82 @@ export default {
   }
 };
 
+const MAX_SKEW_SECONDS = 300;
+
+async function hmacHex(secret: string, message: string): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(message));
+  return Array.from(new Uint8Array(sig)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function timingSafeEqualHex(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+
+async function verifyGumroadSignature(raw: string, header: string | null, secrets: string[]): Promise<{ ok: boolean; reason?: string }> {
+  if (!header) return { ok: false, reason: 'missing' };
+  const m = /(?:^|,)\s*t=(\d+)\s*,\s*v1=([0-9a-fA-F]+)/.exec(header);
+  if (!m) return { ok: false, reason: 'malformed' };
+  const t = m[1];
+  const v1 = m[2].toLowerCase();
+  if (Math.abs(Date.now() / 1000 - Number(t)) > MAX_SKEW_SECONDS) return { ok: false, reason: 'stale' };
+  for (const sec of secrets) {
+    if (!sec) continue;
+    const expected = await hmacHex(sec, t + '.' + raw);
+    if (timingSafeEqualHex(expected, v1)) return { ok: true };
+  }
+  return { ok: false, reason: 'bad-signature' };
+}
+
 async function handleGumroadWebhook(request: Request, env: Env, secret: string | null): Promise<Response> {
-  if (!secret || secret !== env.WEBHOOK_SECRET) return new Response('Unauthorized', { status: 401 });
+  const raw = await request.text();
+  const sigHeader = request.headers.get('x-gumroad-signature');
+  const signingSecrets = [env.GUMROAD_SIGNING_SECRET, env.GUMROAD_SIGNING_SECRET_PREVIOUS].filter(Boolean) as string[];
+  if (sigHeader) {
+    const v = await verifyGumroadSignature(raw, sigHeader, signingSecrets);
+    if (!v.ok) { console.log('Webhook: signature rejected (' + v.reason + ')'); return new Response('Bad signature', { status: 401 }); }
+  } else {
+    if (!secret || secret !== env.WEBHOOK_SECRET) return new Response('Unauthorized', { status: 401 });
+    console.log('Webhook: unsigned ping accepted via URL secret (transition mode)');
+  }
   try {
-    const raw = await request.text();
     const ct = (request.headers.get('content-type') || '').toLowerCase();
     let body: any = {};
     if (ct.includes('application/json') || raw.trim().startsWith('{')) {
       try { body = JSON.parse(raw); } catch { return new Response('Bad JSON', { status: 400 }); }
     } else {
-      const params = new URLSearchParams(raw);
-      for (const [k, v] of params.entries()) body[k] = v;
+      for (const [k, val] of new URLSearchParams(raw).entries()) body[k] = val;
     }
-
-    const eventName = String(body.event_name || body.event || '').toLowerCase();
     let data: any = body.data || {};
     if (typeof data === 'string') { try { data = JSON.parse(data); } catch { data = {}; } }
-
-    const permalink = data.product_permalink || data.permalink || body.permalink || body.product_permalink;
+    const permalink = body.product_permalink || data.product_permalink || data.permalink || body.permalink;
     if (permalink && permalink !== CONFIG.GUMROAD_PERMALINK) {
       console.log('Webhook: ignoring foreign product ' + permalink);
       return new Response('Foreign product, ignored', { status: 200 });
     }
-
     const isTest = body.test === 'true' || body.test === true || data.test === true || data.test === 'true';
     if (isTest) { console.log('Webhook: test event ignored'); return new Response('Test event ignored', { status: 200 }); }
-
-    const key = data.license_key || body.license_key;
-    if (!key) { console.log('Webhook: missing license_key; data keys=' + Object.keys(data).join(',') + ' top keys=' + Object.keys(body).join(',')); return new Response('Missing license_key', { status: 400 }); }
-
-    const email = String(data.email || body.email || 'unknown@gumroad.com');
-    const isSale = eventName === 'sale' || eventName === 'sales';
-    const isRevoke = ['refund','refunds','dispute','disputes','dispute_won','dispute_lost','chargeback','chargedback'].includes(eventName);
-
-    if (isSale) {
-      const expiresAt = new Date(Date.now() + CONFIG.PRO_TTL_SECONDS * 1000).toISOString();
-      await env.DB.prepare('INSERT OR IGNORE INTO licenses (key, email, max_uses, current_uses, expires_at) VALUES (?, ?, ?, 0, ?)').bind(String(key), email, CONFIG.PRO_PROMPTS, expiresAt).run();
-      console.log('Webhook: registered ' + key);
-      return new Response('OK', { status: 200 });
-    }
+    const key = body.license_key || data.license_key;
+    if (!key) { console.log('Webhook: missing license_key; keys=' + Object.keys(body).join(',')); return new Response('Missing license_key', { status: 400 }); }
+    const email = String(body.email || data.email || 'unknown@gumroad.com');
+    const kind = String(body.resource_name || body.event_name || body.event || '').toLowerCase();
+    const refunded = body.refunded === 'true' || body.refunded === true || data.refunded === true || data.refunded === 'true';
+    const isRevoke = refunded || ['refund','refunds','dispute','disputes','dispute_won','dispute_lost','chargeback','chargedback'].includes(kind);
+    const isSale = kind === 'sale' || kind === 'sales';
     if (isRevoke) {
-      await env.DB.prepare('UPDATE licenses SET max_uses = 0 WHERE key = ?').bind(String(key)).run();
+      await env.DB.prepare('INSERT INTO licenses (key,email,max_uses,current_uses,expires_at) VALUES (?,?,0,0,?) ON CONFLICT(key) DO UPDATE SET max_uses=0').bind(String(key), email, new Date().toISOString()).run();
       console.log('Webhook: revoked ' + key);
       return new Response('Revoked', { status: 200 });
+    }
+    if (isSale) {
+      const expiresAt = new Date(Date.now() + CONFIG.PRO_TTL_SECONDS * 1000).toISOString();
+      await env.DB.prepare('INSERT OR IGNORE INTO licenses (key,email,max_uses,current_uses,expires_at) VALUES (?,?,?,0,?)').bind(String(key), email, CONFIG.PRO_PROMPTS, expiresAt).run();
+      console.log('Webhook: registered ' + key);
+      return new Response('OK', { status: 200 });
     }
     return new Response('Event ignored', { status: 200 });
   } catch (e: any) { console.error('Webhook error:', e && e.message ? e.message : e); return new Response('Internal Server Error', { status: 500 }); }
