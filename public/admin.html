@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Prompt Polisher - Admin</title>
+<link rel="stylesheet" href="/admin.css">
+</head>
+<body>
+<main class="wrap">
+<h1>Admin Console</h1>
+<section id="loginBox" class="card">
+<label for="keyInput">Master key</label>
+<input id="keyInput" type="password" autocomplete="off" placeholder="master key">
+<button id="loginBtn" type="button">Unlock</button>
+<p id="loginMsg" class="msg"></p>
+</section>
+<section id="panel" class="hidden">
+<div class="row">
+<input id="qInput" type="search" placeholder="search key or email">
+<button id="loadBtn" type="button">Load licenses</button>
+<button id="logoutBtn" type="button">Lock</button>
+</div>
+<table id="licTable"><thead><tr><th>key</th><th>email</th><th>used</th><th>max</th><th>expires</th><th></th></tr></thead><tbody></tbody></table>
+<div class="row">
+<input id="evInput" type="search" placeholder="license key for events">
+<button id="evBtn" type="button">Events</button>
+</div>
+<table id="evTable"><thead><tr><th>sale_id</th><th>kind</th><th>sig</th><th>received</th></tr></thead><tbody></tbody></table>
+<p id="msg" class="msg"></p>
+</section>
+</main>
+<script src="/admin.js"></script>
+</body>
+</html>

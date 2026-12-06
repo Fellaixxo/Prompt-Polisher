@@ -34,7 +34,7 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     const clientIP = getClientIP(request);
-    if (path.startsWith('/api/v1/admin')) return handleAdmin(request, env, path, url);
+    if (path.startsWith('/api/v1/admin')) return handleAdmin(request, env, path, url, clientIP);
 
     if ((request.method === 'GET' || request.method === 'HEAD') && path === WEBHOOK_PATH) {
       return new Response('Prompt Polisher webhook endpoint active', {
@@ -76,6 +76,13 @@ async function hmacHex(secret: string, message: string): Promise<string> {
 }
 
 function timingSafeEqualHex(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
   let d = 0;
   for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
@@ -157,9 +164,11 @@ async function sha256Hex(s: string): Promise<string> {
   return Array.from(new Uint8Array(d)).map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function handleAdmin(request: Request, env: Env, path: string, url: URL): Promise<Response> {
+async function handleAdmin(request: Request, env: Env, path: string, url: URL, clientIP: string): Promise<Response> {
+  const rl = await rateLimiter.check(env, clientIP, CONFIG.MAX_REQUESTS_PER_IP, CONFIG.RATE_LIMIT_WINDOW);
+  if (!rl.allowed) return new Response(JSON.stringify({ error: rl.error }), { status: 429, headers: JSON_HEADERS });
   const adminKey = request.headers.get('x-admin-key');
-  if (!adminKey || adminKey !== env.LICENSE_KEY) return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: JSON_HEADERS });
+  if (!adminKey || !env.LICENSE_KEY || !timingSafeEqualStr(adminKey, env.LICENSE_KEY)) return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: JSON_HEADERS });
   if (request.method === 'GET' && path === '/api/v1/admin/licenses') {
     const q = url.searchParams.get('q') || '';
     const limit = Math.min(parseInt(url.searchParams.get('limit') || '50', 10) || 50, 200);
