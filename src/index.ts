@@ -30,6 +30,10 @@ async function verifyTurnstile(token: string, ip: string, secret: string): Promi
 }
 
 export default {
+  async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+    await runReconciliation(env, ctx);
+  },
+
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
@@ -191,6 +195,28 @@ async function handleAdmin(request: Request, env: Env, path: string, url: URL, c
     return new Response(JSON.stringify({ success: true, revoked: k }), { headers: JSON_HEADERS });
   }
   return new Response(JSON.stringify({ error: 'Not found' }), { status: 404, headers: JSON_HEADERS });
+}
+
+async function runReconciliation(env: Env, ctx: ExecutionContext): Promise<void> {
+  const BATCH_SIZE = 25;
+  const now = new Date().toISOString();
+  const rows: any = await env.DB.prepare('SELECT key, email, max_uses FROM licenses WHERE max_uses > 0 AND (last_checked_at IS NULL OR last_checked_at < ?) ORDER BY last_checked_at ASC LIMIT ?').bind(new Date(Date.now() - 60 * 60 * 1000).toISOString(), BATCH_SIZE).all();
+  if (!rows.results || rows.results.length === 0) { console.log('Reconciliation: no licenses to check'); return; }
+  console.log('Reconciliation: checking ' + rows.results.length + ' licenses');
+  for (const row of rows.results) {
+    try {
+      const result = await verifyGumroadLicense(row.key);
+      if (result.status === 'invalid' || result.refunded || result.chargebacked || result.disabled) {
+        await env.DB.prepare('UPDATE licenses SET max_uses = 0 WHERE key = ?').bind(row.key).run();
+        await env.DB.prepare('INSERT OR IGNORE INTO license_events (sale_id,resource_name,license_key,email,sig_ok,raw_hash) VALUES (?,?,?,?,1,?)').bind('reconcile-' + row.key, 'reconcile_revoke', row.key, row.email || '', 'reconcile').run();
+        console.log('Reconciliation: revoked ' + row.key + ' (status=' + result.status + ', refunded=' + result.refunded + ', chargebacked=' + result.chargebacked + ', disabled=' + result.disabled + ')');
+      }
+      await env.DB.prepare('UPDATE licenses SET last_checked_at = ? WHERE key = ?').bind(now, row.key).run();
+    } catch (e: any) {
+      console.error('Reconciliation: error checking ' + row.key + ': ' + e.message);
+    }
+  }
+  console.log('Reconciliation: batch complete');
 }
 
 async function handlePolish(request: Request, env: Env, clientIP: string): Promise<Response> {

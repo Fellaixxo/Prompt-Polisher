@@ -19,3 +19,6 @@ run_worker_first = true
 binding = "DB"
 database_name = "prompt_polisher_db"
 database_id = "26027bf3-a0e9-45f8-b1df-3bcec78121c3"
+
+[triggers]
+crons = ["7 * * * *"]
