@@ -30,10 +30,11 @@ async function verifyTurnstile(token: string, ip: string, secret: string): Promi
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
     const clientIP = getClientIP(request);
+    if (path.startsWith('/api/v1/admin')) return handleAdmin(request, env, path, url);
 
     if ((request.method === 'GET' || request.method === 'HEAD') && path === WEBHOOK_PATH) {
       return new Response('Prompt Polisher webhook endpoint active', {
@@ -42,7 +43,7 @@ export default {
     }
 
     if (request.method === 'POST' && path === WEBHOOK_PATH) {
-      return handleGumroadWebhook(request, env, url.searchParams.get('secret'));
+      return handleGumroadWebhook(request, env, url.searchParams.get('secret'), ctx);
     }
 
     if (request.method === 'POST' && path.startsWith('/api')) {
@@ -96,13 +97,15 @@ async function verifyGumroadSignature(raw: string, header: string | null, secret
   return { ok: false, reason: 'bad-signature' };
 }
 
-async function handleGumroadWebhook(request: Request, env: Env, secret: string | null): Promise<Response> {
+async function handleGumroadWebhook(request: Request, env: Env, secret: string | null, ctx: ExecutionContext): Promise<Response> {
   const raw = await request.text();
+  let sigOk = 0;
   const sigHeader = request.headers.get('x-gumroad-signature');
   const signingSecrets = [env.GUMROAD_SIGNING_SECRET, env.GUMROAD_SIGNING_SECRET_PREVIOUS].filter(Boolean) as string[];
   if (sigHeader) {
     const v = await verifyGumroadSignature(raw, sigHeader, signingSecrets);
     if (!v.ok) { console.log('Webhook: signature rejected (' + v.reason + ')'); return new Response('Bad signature', { status: 401 }); }
+    sigOk = 1;
   } else {
     if (!secret || secret !== env.WEBHOOK_SECRET) return new Response('Unauthorized', { status: 401 });
     console.log('Webhook: unsigned ping accepted via URL secret (transition mode)');
@@ -131,6 +134,9 @@ async function handleGumroadWebhook(request: Request, env: Env, secret: string |
     const refunded = body.refunded === 'true' || body.refunded === true || data.refunded === true || data.refunded === 'true';
     const isRevoke = refunded || ['refund','refunds','dispute','disputes','dispute_won','dispute_lost','chargeback','chargedback'].includes(kind);
     const isSale = kind === 'sale' || kind === 'sales';
+    const saleId = String(body.sale_id || data.sale_id || ('nosale-' + key));
+    const rawHash = await sha256Hex(raw);
+    ctx.waitUntil(env.DB.prepare('INSERT OR IGNORE INTO license_events (sale_id,resource_name,license_key,email,sig_ok,raw_hash) VALUES (?,?,?,?,?,?)').bind(saleId, kind || 'unknown', String(key), email, sigOk, rawHash).run());
     if (isRevoke) {
       await env.DB.prepare('INSERT INTO licenses (key,email,max_uses,current_uses,expires_at) VALUES (?,?,0,0,?) ON CONFLICT(key) DO UPDATE SET max_uses=0').bind(String(key), email, new Date().toISOString()).run();
       console.log('Webhook: revoked ' + key);
@@ -144,6 +150,38 @@ async function handleGumroadWebhook(request: Request, env: Env, secret: string |
     }
     return new Response('Event ignored', { status: 200 });
   } catch (e: any) { console.error('Webhook error:', e && e.message ? e.message : e); return new Response('Internal Server Error', { status: 500 }); }
+}
+
+async function sha256Hex(s: string): Promise<string> {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return Array.from(new Uint8Array(d)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function handleAdmin(request: Request, env: Env, path: string, url: URL): Promise<Response> {
+  const adminKey = request.headers.get('x-admin-key');
+  if (!adminKey || adminKey !== env.LICENSE_KEY) return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: JSON_HEADERS });
+  if (request.method === 'GET' && path === '/api/v1/admin/licenses') {
+    const q = url.searchParams.get('q') || '';
+    const limit = Math.min(parseInt(url.searchParams.get('limit') || '50', 10) || 50, 200);
+    const rows = q
+      ? await env.DB.prepare('SELECT key,email,max_uses,current_uses,expires_at,created_at FROM licenses WHERE key LIKE ? OR email LIKE ? ORDER BY created_at DESC LIMIT ?').bind('%' + q + '%', '%' + q + '%', limit).all()
+      : await env.DB.prepare('SELECT key,email,max_uses,current_uses,expires_at,created_at FROM licenses ORDER BY created_at DESC LIMIT ?').bind(limit).all();
+    return new Response(JSON.stringify({ success: true, licenses: rows.results }), { headers: JSON_HEADERS });
+  }
+  if (request.method === 'GET' && path === '/api/v1/admin/events') {
+    const k = url.searchParams.get('license_key') || '';
+    const rows = await env.DB.prepare('SELECT sale_id,resource_name,license_key,email,received_at,sig_ok FROM license_events WHERE license_key = ? ORDER BY id DESC LIMIT 100').bind(k).all();
+    return new Response(JSON.stringify({ success: true, events: rows.results }), { headers: JSON_HEADERS });
+  }
+  if (request.method === 'POST' && path === '/api/v1/admin/revoke') {
+    const b: any = await request.json().catch(() => ({}));
+    const k = String(b.licenseKey || '');
+    if (!k) return new Response(JSON.stringify({ error: 'licenseKey required' }), { status: 400, headers: JSON_HEADERS });
+    await env.DB.prepare('UPDATE licenses SET max_uses = 0 WHERE key = ?').bind(k).run();
+    await env.DB.prepare('INSERT OR IGNORE INTO license_events (sale_id,resource_name,license_key,email,sig_ok,raw_hash) VALUES (?,?,?,?,1,?)').bind('admin-' + k, 'admin_revoke', k, String(b.email || ''), 'admin').run();
+    return new Response(JSON.stringify({ success: true, revoked: k }), { headers: JSON_HEADERS });
+  }
+  return new Response(JSON.stringify({ error: 'Not found' }), { status: 404, headers: JSON_HEADERS });
 }
 
 async function handlePolish(request: Request, env: Env, clientIP: string): Promise<Response> {
