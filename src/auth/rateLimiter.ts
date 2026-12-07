@@ -16,17 +16,83 @@ export class RateLimiter {
   }
 }
 
-// Simplified: IP-only tracking for free tier
-export async function checkFreeTrialEligibility(env: Env, ip: string): Promise<{ allowed: boolean; reason?: string }> {
-  if (!env.PROMPT_KEYS) return { allowed: false, reason: "Service unavailable for free tier." };
-  const ipCount = parseInt(await env.PROMPT_KEYS.get(`trial_ip:${ip}`) || "0", 10);
-  if (ipCount >= CONFIG.FREE_PROMPTS) return { allowed: false, reason: "Free trial limit reached for this network." };
-  return { allowed: true };
+interface TrialState {
+  start_date: string; // ISO Date
+  last_used_date: string; // YYYY-MM-DD (Local)
+  prompts_used_today: number;
+  email: string | null;
 }
 
-export async function recordFreeUsage(env: Env, ip: string): Promise<void> {
-  if (!env.PROMPT_KEYS) return;
+function getLocalDate(offsetMinutes: number): string {
+  const now = new Date();
+  const localTime = new Date(now.getTime() + (offsetMinutes * 60000));
+  return localTime.toISOString().split('T')[0];
+}
+
+function getDaysSinceStart(startDateStr: string, offsetMinutes: number): number {
+  const start = new Date(startDateStr);
+  const nowLocal = new Date(new Date().getTime() + (offsetMinutes * 60000));
+  const diffTime = Math.abs(nowLocal.getTime() - start.getTime());
+  return Math.ceil(diffTime / (1000 * 60 * 60 * 24)); 
+}
+
+export async function checkFreeTrialEligibility(env: Env, ip: string, offsetMinutes: number = 0): Promise<{ allowed: boolean; reason?: string; state?: TrialState; days_remaining?: number }> {
+  if (!env.PROMPT_KEYS) return { allowed: false, reason: "Service unavailable." };
+  
   const ipKey = `trial_ip:${ip}`;
-  const current = parseInt(await env.PROMPT_KEYS.get(ipKey) || "0", 10);
-  await env.PROMPT_KEYS.put(ipKey, (current + 1).toString(), { expirationTtl: CONFIG.TRIAL_TTL_SECONDS });
+  const rawState = await env.PROMPT_KEYS.get(ipKey);
+  let state: TrialState = rawState ? JSON.parse(rawState) : null;
+  const todayLocal = getLocalDate(offsetMinutes);
+
+  // 1. Initialize if new
+  if (!state) {
+    state = {
+      start_date: new Date().toISOString(),
+      last_used_date: todayLocal,
+      prompts_used_today: 0,
+      email: null
+    };
+  }
+
+  // 2. Check Expiration (21 Days)
+  const daysActive = getDaysSinceStart(state.start_date, offsetMinutes);
+  const daysRemaining = CONFIG.TRIAL_DURATION_DAYS - daysActive;
+  
+  if (daysRemaining <= 0) {
+    return { allowed: false, reason: "Your 21-day free trial has expired. Please upgrade to Pro.", days_remaining: 0 };
+  }
+
+  // 3. Soft Gate (Day 4 requires email)
+  if (daysActive >= CONFIG.TRIAL_SOFT_GATE_DAY && !state.email) {
+    return { allowed: false, reason: "email_required", days_remaining: daysRemaining };
+  }
+
+  // 4. Daily Reset Logic
+  if (state.last_used_date !== todayLocal) {
+    state.prompts_used_today = 0;
+    state.last_used_date = todayLocal;
+  }
+
+  // 5. Check Daily Limit
+  if (state.prompts_used_today >= CONFIG.TRIAL_DAILY_LIMIT) {
+    return { allowed: false, reason: "Daily limit reached. Your allowance resets at midnight.", days_remaining: daysRemaining };
+  }
+
+  return { allowed: true, state, days_remaining: daysRemaining };
+}
+
+export async function recordFreeUsage(env: Env, ip: string, state: TrialState): Promise<void> {
+  if (!env.PROMPT_KEYS) return;
+  state.prompts_used_today += 1;
+  await env.PROMPT_KEYS.put(`trial_ip:${ip}`, JSON.stringify(state), { expirationTtl: CONFIG.TRIAL_TTL_SECONDS });
+}
+
+export async function updateTrialEmail(env: Env, ip: string, email: string): Promise<boolean> {
+  const ipKey = `trial_ip:${ip}`;
+  const rawState = await env.PROMPT_KEYS.get(ipKey);
+  if (!rawState) return false;
+  const state: TrialState = JSON.parse(rawState);
+  state.email = email;
+  await env.PROMPT_KEYS.put(ipKey, JSON.stringify(state), { expirationTtl: CONFIG.TRIAL_TTL_SECONDS });
+  return true;
 }

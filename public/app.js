@@ -1,3 +1,8 @@
+
+const STATIC_DEMO = {
+  before: "write a blog post about coffee",
+  after: "## Role\nExpert Content Strategist specializing in lifestyle and beverage niches.\n\n## Objective\nCraft a high-engagement, SEO-optimized blog post about coffee culture.\n\n## Context\nTarget audience: Millennial coffee enthusiasts. Tone: Warm, authoritative, yet accessible. Avoid generic 'coffee is good' tropes.\n\n## Task Workflow\n1. Hook: Start with a sensory description of the brewing process.\n2. Body: Discuss the shift from commodity to craft coffee.\n3. Conclusion: Call to action for readers to try a new brewing method.\n\n## Output Contract\n800 words, H2/H3 headers, bullet points for brewing tips."
+};
 var lastPrompt = '';
 var turnstileToken = null;
 
@@ -84,4 +89,9 @@ document.addEventListener('DOMContentLoaded', function() {
   document.getElementById('refineBtn').addEventListener('click', refine);
   document.getElementById('keyBtn').addEventListener('click', toggleKey);
   document.getElementById('closePaywallBtn').addEventListener('click', closePaywall);
+});
+
+document.addEventListener('DOMContentLoaded', function () {
+  var g = document.getElementById('gateSubmitBtn');
+  if (g) g.addEventListener('click', function () { submitEmail(document.getElementById('gateEmail').value); });
 });

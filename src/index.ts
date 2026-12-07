@@ -1,10 +1,11 @@
 import { CONFIG } from './config';
-import { RateLimiter, checkFreeTrialEligibility, recordFreeUsage } from './auth/rateLimiter';
+import { RateLimiter, checkFreeTrialEligibility, recordFreeUsage, updateTrialEmail } from './auth/rateLimiter';
 import { getClientIP, validateUserAgent } from './auth/fingerprint';
 import { polishPrompt } from './polish/polisher';
 import { validatePrompt } from './polish/sanitizer';
 import { verifyGumroadLicense } from './auth/gumroad';
 import { Env, PolishRequest } from './types';
+import { COMMIT_SHA } from './version';
 
 declare const __COMMIT_SHA__: string;
 
@@ -41,7 +42,7 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     const clientIP = getClientIP(request);
-    if (request.method === 'GET' && path === '/api/v1/version') return new Response(JSON.stringify({ sha: env.COMMIT_SHA || 'not-set' }), { headers: JSON_HEADERS });
+    if (request.method === 'GET' && path === '/api/v1/version') return new Response(JSON.stringify({ sha: COMMIT_SHA }), { headers: JSON_HEADERS });
     if (path.startsWith('/api/v1/admin')) return handleAdmin(request, env, path, url, clientIP);
 
     if ((request.method === 'GET' || request.method === 'HEAD') && path === WEBHOOK_PATH) {
@@ -60,6 +61,7 @@ export default {
       const ua = validateUserAgent(request);
       if (!ua.valid) return new Response(JSON.stringify({ error: ua.reason }), { status: 403, headers: JSON_HEADERS });
       if (path === '/api/v1/polish') return handlePolish(request, env, clientIP);
+      if (path === '/api/v1/trial/email' && request.method === 'POST') return handleTrialEmail(request, env, clientIP);
       return new Response(JSON.stringify({ error: 'Not found' }), { status: 404, headers: JSON_HEADERS });
     }
 
@@ -223,6 +225,17 @@ async function runReconciliation(env: Env, ctx: ExecutionContext): Promise<void>
   console.log('Reconciliation: batch complete');
 }
 
+
+async function handleTrialEmail(request: Request, env: Env, clientIP: string): Promise<Response> {
+  try {
+    const body: any = await request.json();
+    if (!body.email || !body.email.includes('@')) return new Response(JSON.stringify({ error: 'Invalid email' }), { status: 400, headers: JSON_HEADERS });
+    const success = await updateTrialEmail(env, clientIP, body.email);
+    if (!success) return new Response(JSON.stringify({ error: 'Trial not found' }), { status: 404, headers: JSON_HEADERS });
+    return new Response(JSON.stringify({ success: true }), { headers: JSON_HEADERS });
+  } catch (e: any) { return new Response(JSON.stringify({ error: e.message }), { status: 500, headers: JSON_HEADERS }); }
+}
+
 async function handlePolish(request: Request, env: Env, clientIP: string): Promise<Response> {
   try {
     const body: PolishRequest = await request.json();
@@ -232,6 +245,7 @@ async function handlePolish(request: Request, env: Env, clientIP: string): Promi
 
     let isPro = false;
     let remainingPrompts = CONFIG.FREE_PROMPTS;
+    let daysRemaining: number | undefined = undefined;
 
     if (licenseKey) {
       const masterKey = env.LICENSE_KEY;
@@ -255,17 +269,21 @@ async function handlePolish(request: Request, env: Env, clientIP: string): Promi
       if (!turnstileToken) return new Response(JSON.stringify({ error: 'Human verification required.' }), { status: 403, headers: JSON_HEADERS });
       const verified = await verifyTurnstile(turnstileToken, clientIP, env.TURNSTILE_SECRET_KEY || '');
       if (!verified) return new Response(JSON.stringify({ error: 'Human verification failed. Please try again.' }), { status: 403, headers: JSON_HEADERS });
-      const trial = await checkFreeTrialEligibility(env, clientIP);
-      if (!trial.allowed) return new Response(JSON.stringify({ error: trial.reason }), { status: 402, headers: JSON_HEADERS });
-      await recordFreeUsage(env, clientIP);
-      const used = parseInt((await env.PROMPT_KEYS?.get('trial_ip:' + clientIP)) || '0', 10);
-      remainingPrompts = Math.max(0, CONFIG.FREE_PROMPTS - used);
+      const tzOffset = parseInt(request.headers.get('X-Timezone-Offset') || '0', 10);
+      const trialCheck = await checkFreeTrialEligibility(env, clientIP, tzOffset);
+      if (!trialCheck.allowed) {
+        const status = trialCheck.reason === 'email_required' ? 403 : 402;
+        return new Response(JSON.stringify({ error: trialCheck.reason, days_remaining: daysRemaining }), { status, headers: JSON_HEADERS });
+      }
+      await recordFreeUsage(env, clientIP, trialCheck.state!);
+      remainingPrompts = Math.max(0, CONFIG.TRIAL_DAILY_LIMIT - trialCheck.state!.prompts_used_today);
+      daysRemaining = trialCheck.days_remaining;
     }
 
     const result = await polishPrompt(prompt, { isPro }, env, context);
     if (!result.success || !result.result)
       return new Response(JSON.stringify({ error: result.error || 'Polish failed.' }), { status: 500, headers: JSON_HEADERS });
 
-    return new Response(JSON.stringify({ success: true, ...result.result, remainingPrompts, metadata: result.metadata }), { headers: JSON_HEADERS });
+    return new Response(JSON.stringify({ success: true, ...result.result, remainingPrompts, days_remaining: daysRemaining, metadata: result.metadata }), { headers: JSON_HEADERS });
   } catch (e: any) { return new Response(JSON.stringify({ error: e.message }), { status: 500, headers: JSON_HEADERS }); }
 }

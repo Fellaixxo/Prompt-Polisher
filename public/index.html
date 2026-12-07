@@ -32,13 +32,14 @@
   </details>
 
   <div id="turnstile-container" class="cf-turnstile" data-sitekey="0x4AAAAAAGd4x1-aJbDJ8rzC" data-callback="onTurnstileSuccess" data-appearance="invisible" style="margin-bottom: 10px;"></div>
-  <button id="polishBtn" class="btn"><span id="btnText">Polish Prompt &#10024;</span><span id="spinner" class="spin hidden"></span></button>
+  <button id="demoBtn" style="background:#4b5563; margin-right:10px;">Try Example</button>
+      <button id="polishBtn" class="btn"><span id="btnText">Polish Prompt &#10024;</span><span id="spinner" class="spin hidden"></span></button>
 
   <div id="resultWrap" class="hidden">
     <div id="metaBar" class="meta"></div>
 
     <div id="polishedSec" class="sec ok">
-      <div class="row" style="margin-top:0"><h3 style="margin:0">Polished Masterpiece</h3><button id="copyBtn" class="btn ghost">Copy</button></div>
+      <div class="row" style="margin-top:0"><h3>Polished Masterpiece</h3><button id="copyBtn" class="btn ghost">Copy</button></div>
       <textarea id="polishedOutput" class="out" readonly></textarea>
     </div>
 
@@ -73,5 +74,15 @@
 <div id="toast" class="toast"></div>
 
 <script src="/app.js"></script>
+
+<div id="emailModal" class="modal-overlay">
+  <div class="modal-card">
+    <h3 style="color:white; margin-bottom:1rem;">Continue Your Free Trial</h3>
+    <p>You've reached Day 4. Enter your email to continue your 21-day access and receive daily tips.</p>
+    <input type="email" id="gateEmail" class="modal-input" placeholder="you@example.com">
+    <button id="gateSubmitBtn" class="modal-btn" type="button">Continue</button>
+  </div>
+</div>
+
 </body>
 </html>
