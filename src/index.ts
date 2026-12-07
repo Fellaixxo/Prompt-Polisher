@@ -41,7 +41,7 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     const clientIP = getClientIP(request);
-    if (request.method === 'GET' && path === '/api/v1/version') return new Response(JSON.stringify({ sha: typeof __COMMIT_SHA__ !== 'undefined' ? __COMMIT_SHA__ : 'local' }), { headers: JSON_HEADERS });
+    if (request.method === 'GET' && path === '/api/v1/version') return new Response(JSON.stringify({ sha: env.COMMIT_SHA || 'not-set' }), { headers: JSON_HEADERS });
     if (path.startsWith('/api/v1/admin')) return handleAdmin(request, env, path, url, clientIP);
 
     if ((request.method === 'GET' || request.method === 'HEAD') && path === WEBHOOK_PATH) {
