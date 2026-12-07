@@ -33,7 +33,28 @@ function toggleKey(){show('keyBox',document.getElementById('keyBox').classList.c
 function toggleHow(){show('howBox',document.getElementById('howBox').classList.contains('hidden'));}
 function closePaywall(){show('paywallModal',false);show('keyBox',true);}
 function seedExample(){document.getElementById('roughPrompt').value='I want a 5-tweet thread that explains why small SaaS founders should care about unit economics, in a punchy but credible voice.';toast('Example loaded \u2014 hit Polish \u2728');}
-function updateBadge(rem,pro){var b=document.getElementById('trialBadge');if(pro){b.className='badge pro';b.textContent='Pro: '+rem+' left \ud83d\udc8e';}else if(rem===undefined){b.className='badge';b.textContent='Free trial active';}else{b.className='badge'+(rem<=0?' zero':'');b.textContent=rem+' free left';}}
+function updateTrialUI(days, prompts, isPro) {
+  var prog = document.getElementById('trialProgress');
+  var fill = document.getElementById('progressFill');
+  var txt = document.getElementById('progressText');
+  var badge = document.getElementById('trialBadge');
+  if (isPro) { prog.classList.add('hidden'); badge.className='badge pro'; badge.textContent='Pro: '+prompts+' left \ud83d\udc8e'; return; }
+  if (days === undefined) { prog.classList.add('hidden'); badge.className='badge'; badge.textContent='Free trial active'; return; }
+  prog.classList.remove('hidden');
+  var dayNum = 22 - days; 
+  var pct = Math.max(0, Math.min(100, ((21 - days) / 21) * 100));
+  fill.style.width = pct + '%';
+  if (days <= 3) {
+    prog.classList.add('urgency');
+    txt.innerHTML = '<span>\u26a0\ufe0f Only ' + days + ' days left in trial!</span><span>' + prompts + ' prompt' + (prompts!==1?'s':'') + ' left today</span>';
+    badge.className='badge zero'; badge.textContent='\u26a0\ufe0f ' + days + ' days left';
+  } else {
+    prog.classList.remove('urgency');
+    txt.innerHTML = '<span>Day ' + dayNum + ' of 21</span><span>' + prompts + ' prompt' + (prompts!==1?'s':'') + ' left today</span>';
+    badge.className='badge'; badge.textContent='Day ' + dayNum + ' of 21';
+  }
+}
+function updateBadge(rem,pro){ /* deprecated, use updateTrialUI */ }
 function copyOut(){var v=document.getElementById('polishedOutput').value;if(!v)return;var done=function(){toast('Copied to clipboard \u2705');};if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(v).then(done).catch(function(){var t=document.getElementById('polishedOutput');t.select();document.execCommand('copy');done();});}else{var t=document.getElementById('polishedOutput');t.select();document.execCommand('copy');done();}}
 function render(d){
   show('resultWrap',true);
@@ -51,7 +72,7 @@ function render(d){
   show('assumpSec',(d.assumptions||[]).length>0);setList('assumpList',d.assumptions);
   show('upgradeSec',(d.optional_upgrades||[]).length>0);setList('upgradeList',d.optional_upgrades);
   show('safetySec',(d.safety_notes||[]).length>0);setList('safetyList',d.safety_notes);
-  if(d.remainingPrompts!==undefined)updateBadge(d.remainingPrompts,!!document.getElementById('licenseKey').value.trim());
+  updateTrialUI(d.days_remaining, d.remainingPrompts, !!document.getElementById('licenseKey').value.trim());
   var el=document.getElementById('polishedOutput');el.style.height='auto';el.style.height=Math.min(600,el.scrollHeight+20)+'px';
 }
 function resetBtn(btnId,spinId,textId){var btn=document.getElementById(btnId);btn.disabled=false;document.getElementById(spinId).classList.add('hidden');document.getElementById(textId).textContent=(btnId==='polishBtn'?'Polish Prompt \u2728':'Refine prompt \ud83d\udd01');}
@@ -94,4 +115,13 @@ document.addEventListener('DOMContentLoaded', function() {
 document.addEventListener('DOMContentLoaded', function () {
   var g = document.getElementById('gateSubmitBtn');
   if (g) g.addEventListener('click', function () { submitEmail(document.getElementById('gateEmail').value); });
+});
+
+// Phase 6: Static Demo Logic
+document.getElementById('demoBtn').addEventListener('click', function() {
+  document.getElementById('demoAfter').value = STATIC_DEMO.after;
+  document.getElementById('demoModal').classList.remove('hidden');
+});
+document.getElementById('closeDemoBtn').addEventListener('click', function() {
+  document.getElementById('demoModal').classList.add('hidden');
 });
