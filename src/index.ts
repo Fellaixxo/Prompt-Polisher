@@ -3,6 +3,7 @@ import { RateLimiter, checkFreeTrialEligibility, recordFreeUsage } from './auth/
 import { getClientIP, validateUserAgent } from './auth/fingerprint';
 import { polishPrompt } from './polish/polisher';
 import { validatePrompt } from './polish/sanitizer';
+import { verifyGumroadLicense } from './auth/gumroad';
 import { Env, PolishRequest } from './types';
 
 const rateLimiter = new RateLimiter();
