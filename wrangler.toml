@@ -21,7 +21,5 @@ database_name = "prompt_polisher_db"
 database_id = "26027bf3-a0e9-45f8-b1df-3bcec78121c3"
 
 [triggers]
-crons = ["7 * * * *"]
+crons = ["7 * * * *", "0 9 * * *"]
 
-[vars]
-COMMIT_SHA = "not-set"

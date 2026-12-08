@@ -4,6 +4,7 @@ import { getClientIP, validateUserAgent } from './auth/fingerprint';
 import { polishPrompt } from './polish/polisher';
 import { validatePrompt } from './polish/sanitizer';
 import { verifyGumroadLicense } from './auth/gumroad';
+import { sendTrialReminder } from './emails/resend';
 import { Env, PolishRequest } from './types';
 import { COMMIT_SHA } from './version';
 
@@ -16,7 +17,7 @@ const SECURITY_HEADERS: Record<string, string> = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "strict-origin-when-cross-origin",
   "Permissions-Policy": "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()",
-  "Content-Security-Policy": "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self'; img-src 'self' data:; connect-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; worker-src blob: https://challenges.cloudflare.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self';"
+  "Content-Security-Policy": "default-src 'self'; script-src 'self' 'sha256-uAhqGaamCWGps5HiFtmBInJFO1odpb4IuORK+T7sbPg=' https://challenges.cloudflare.com; style-src 'self'; img-src 'self' data:; connect-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; worker-src blob: https://challenges.cloudflare.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self';"
 };
 const JSON_HEADERS = { ...SECURITY_HEADERS, 'Content-Type': 'application/json' };
 const WEBHOOK_PATH = '/api/v1/webhook/gumroad';
@@ -35,7 +36,8 @@ async function verifyTurnstile(token: string, ip: string, secret: string): Promi
 
 export default {
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
-    await runReconciliation(env, ctx);
+    if (event.cron === '7 * * * *') await runReconciliation(env, ctx);
+    else if (event.cron === '0 9 * * *') await runTrialReminders(env, ctx);
   },
 
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -201,6 +203,24 @@ async function handleAdmin(request: Request, env: Env, path: string, url: URL, c
     return new Response(JSON.stringify({ success: true, revoked: k }), { headers: JSON_HEADERS });
   }
   return new Response(JSON.stringify({ error: 'Not found' }), { status: 404, headers: JSON_HEADERS });
+}
+
+
+async function runTrialReminders(env: Env, ctx: ExecutionContext): Promise<void> {
+  const reminders = [
+    { day: 19, col: 'day_19_sent', subject: 'Day 19' },
+    { day: 20, col: 'day_20_sent', subject: 'Day 20' },
+    { day: 21, col: 'day_21_sent', subject: 'Day 21' }
+  ];
+  for (const r of reminders) {
+    const sql = `SELECT email FROM trial_signups WHERE ${r.col} = 0 AND CAST(julianday('now') - julianday(start_date) AS INTEGER) = ?`;
+    const rows: any = await env.DB.prepare(sql).bind(r.day).all();
+    for (const row of rows.results) {
+      const sent = await sendTrialReminder(row.email, r.day as 19|20|21, env);
+      if (sent) await env.DB.prepare(`UPDATE trial_signups SET ${r.col} = 1 WHERE email = ?`).bind(row.email).run();
+    }
+  }
+  console.log('Trial reminders check complete');
 }
 
 async function runReconciliation(env: Env, ctx: ExecutionContext): Promise<void> {

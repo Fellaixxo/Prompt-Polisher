@@ -94,5 +94,12 @@ export async function updateTrialEmail(env: Env, ip: string, email: string): Pro
   const state: TrialState = JSON.parse(rawState);
   state.email = email;
   await env.PROMPT_KEYS.put(ipKey, JSON.stringify(state), { expirationTtl: CONFIG.TRIAL_TTL_SECONDS });
-  return true;
+  
+      // NEW: Log to D1 for cron reminders
+      try {
+        const startDate = state.start_date.split('T')[0];
+        await env.DB.prepare(`INSERT OR IGNORE INTO trial_signups (email, ip_hash, start_date) VALUES (?, ?, ?)`).bind(email, ip, startDate).run();
+      } catch (e) { console.error('D1 signup log failed:', e); }
+
+      return true;
 }
