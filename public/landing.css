@@ -40,3 +40,8 @@ details p{margin:10px 0 0;font-size:14px}
 .final{text-align:center;background:linear-gradient(180deg,rgba(99,102,241,.12),transparent);border:1px solid var(--line);border-radius:var(--r);padding:36px 20px}
 .foot{max-width:1040px;margin:0 auto;padding:20px 16px 40px;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;color:var(--mut);font-size:12px}
 @media(max-width:640px){.nav{flex-wrap:wrap}.navlinks{order:3;width:100%}}
+.glance{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:26px}
+.glance dl{display:grid;grid-template-columns:max-content 1fr;gap:8px 18px;margin:0}
+.glance dt{font-weight:700;color:var(--brand2);font-size:13px}
+.glance dd{margin:0;color:var(--ink);font-size:14px}
+@media(max-width:560px){.glance dl{grid-template-columns:1fr}.glance{padding:18px}}

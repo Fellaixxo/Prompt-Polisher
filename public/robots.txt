@@ -1,4 +1,29 @@
+# AI search + user-fetch: allowed (citation visibility)
+User-agent: OAI-SearchBot
+User-agent: ChatGPT-User
+User-agent: PerplexityBot
+User-agent: Perplexity-User
+User-agent: Claude-SearchBot
+User-agent: Claude-User
+User-agent: Googlebot
+User-agent: Applebot
+Allow: /
+Disallow: /admin
+Disallow: /api/
+
+# Model-training crawlers: opt-out
+User-agent: GPTBot
+User-agent: ClaudeBot
+User-agent: CCBot
+User-agent: Google-Extended
+User-agent: Applebot-Extended
+User-agent: Bytespider
+Disallow: /
+
+# Everyone else
 User-agent: *
 Allow: /
 Disallow: /admin
+Disallow: /api/
+
 Sitemap: https://polish.frametactics.com/sitemap.xml

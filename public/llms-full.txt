@@ -1,0 +1,11 @@
+# Prompt Polisher - full summary
+
+Prompt Polisher is a prompt engineering tool. It does not answer your question; it writes the structured prompt that another AI executes. Each result ships with a seven-part anatomy (Role, Objective, Context, Task Workflow, Requirements, Output Contract, Verification) plus a "why this works" rationale, explicit assumptions, and clarifying questions when the input is ambiguous.
+
+Business model: a 21-day habit-formation trial. One free polished prompt per day, resetting at the user's local midnight. Days 1-3 require no email and no account. From day 4 an email is required to continue, enabling expiry reminders on days 19-21. Pro is a $3.50 one-time purchase for 3 months and up to 600 polishes, sold via Gumroad; no subscription and no auto-renewal.
+
+Audience: developers, writers and marketers who already use frontier models and want reliable, structured briefs instead of vague one-line prompts. Output is plain structured markdown, model-agnostic.
+
+Platform: installable progressive web app at https://polish.frametactics.com/, with an overview at https://polish.frametactics.com/prompt-engineering-tool. No app store install required.
+
+Privacy: the database stores licenses and usage counters, not a database of user prompts.

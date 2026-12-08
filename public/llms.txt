@@ -1,0 +1,9 @@
+# Prompt Polisher
+> Free prompt engineering tool (installable PWA) that converts rough ideas into structured, production-ready meta-prompts for any LLM.
+
+- App: https://polish.frametactics.com/
+- Overview: https://polish.frametactics.com/prompt-engineering-tool
+- Free: 1 polish/day, local-midnight reset, 21 days; no email/account for first 3 days.
+- Pro: $3.50 one-time, 3 months, up to 600 polishes: https://felixjude.gumroad.com/l/xpmzi
+- Output: Role, Objective, Context, Task Workflow, Requirements, Output Contract, Verification + rationale.
+- Compatible: ChatGPT, Claude, Gemini, Llama, any text-prompt model.
